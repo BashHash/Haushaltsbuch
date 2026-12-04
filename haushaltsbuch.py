@@ -15,7 +15,8 @@ from datetime import date, datetime
 from pathlib import Path
 
 from PySide6.QtCore import (QAbstractTableModel, QModelIndex, Qt, QDate,
-                            QSortFilterProxyModel, Signal)
+                            QSortFilterProxyModel, Signal, QTranslator,
+                            QLibraryInfo)
 from PySide6.QtGui import (QAction, QColor, QPainter, QPen, QIcon,
                            QGuiApplication)
 from PySide6.QtWidgets import (
@@ -50,7 +51,7 @@ try:
 except ImportError:
     CRYPTO_AVAILABLE = False
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 DEVELOPER = "Andreas Windmüller\nawindi@gmx.de"
 APP_TITLE = "Haushaltsbuch - V" + VERSION
 DATE_FMT = "%d.%m.%Y"
@@ -1574,6 +1575,7 @@ class MainWindow(QMainWindow):
         self.pivot = PivotTab(self.store, self.model)
         self.settings = SettingsTab(self.store)
         self.overview = OverviewTab(self.store)
+        self._dirty = False
 
         for w, n in [(self.entry, "Dateneingabe"),
                      (self.pivot, "Pivot-Ansicht"),
@@ -1637,6 +1639,7 @@ class MainWindow(QMainWindow):
         help_menu.addAction(modules_a)
 
     def data_changed(self):
+        self._dirty = True
         idx = self.tabs.currentIndex()
         if idx == 1:
             self.pivot.refresh_settings()
@@ -1653,6 +1656,7 @@ class MainWindow(QMainWindow):
             self._entry_needs_refresh = True
 
     def settings_changed(self):
+        self._dirty = True
         self.entry.refresh_settings()
         self.pivot.refresh_settings()
         idx = self.tabs.currentIndex()
@@ -1682,6 +1686,7 @@ class MainWindow(QMainWindow):
 
     def new(self):
         self.store = Store()
+        self._dirty = False
         self.rebind()
 
     def rebind(self):
@@ -1714,6 +1719,7 @@ class MainWindow(QMainWindow):
                 return
             try:
                 self.store.load(Path(p), pw)
+                self._dirty = False
                 self.rebind()
                 self.statusBar().showMessage(f"Geladen: {p}")
                 return
@@ -1732,13 +1738,16 @@ class MainWindow(QMainWindow):
                 "Passwort zum Verschlüsseln festlegen:",
                 QLineEdit.Password)
             if not ok or not pw:
-                return
+                return False
             self.store.password = pw
         try:
             self.store.save(password=self.store.password)
+            self._dirty = False
             self.statusBar().showMessage(f"Gespeichert: {self.store.path}")
+            return True
         except Exception as e:
             QMessageBox.critical(self, "Fehler", str(e))
+            return False
 
     def save_as(self):
         p, _ = QFileDialog.getSaveFileName(self,
@@ -1747,7 +1756,7 @@ class MainWindow(QMainWindow):
                                                DEFAULT_FILE),
                                            "JSON (*.json)")
         if not p:
-            return
+            return False
         if not p.lower().endswith('.json'):
             p += '.json'
         if self.store.password is None:
@@ -1756,13 +1765,16 @@ class MainWindow(QMainWindow):
                 "Passwort zum Verschlüsseln festlegen:",
                 QLineEdit.Password)
             if not ok or not pw:
-                return
+                return False
             self.store.password = pw
         try:
             self.store.save(Path(p), password=self.store.password)
+            self._dirty = False
             self.statusBar().showMessage(f"Gespeichert: {p}")
+            return True
         except Exception as e:
             QMessageBox.critical(self, "Fehler", str(e))
+            return False
 
     def change_password(self):
         if self.store.password is not None:
@@ -1894,6 +1906,7 @@ class MainWindow(QMainWindow):
             pw = text
         try:
             self.store.load_sqlite(Path(p), pw)
+            self._dirty = False
             self.rebind()
             self.statusBar().showMessage(f"Geladen: {p}")
         except Exception as e:
@@ -1920,6 +1933,7 @@ class MainWindow(QMainWindow):
                 self.store.password = pw
         try:
             self.store.save_sqlite(Path(p), password=self.store.password)
+            self._dirty = False
             self.statusBar().showMessage(f"Gespeichert: {p}")
         except Exception as e:
             QMessageBox.critical(self, "Fehler", str(e))
@@ -1941,6 +1955,23 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(f"Exportiert: {p}")
             except Exception as e:
                 QMessageBox.critical(self, "Exportfehler", str(e))
+
+    def closeEvent(self, event):
+        if self._dirty:
+            answer = QMessageBox.question(
+                self, "Ungespeicherte Änderungen",
+                "Es gibt ungespeicherte Änderungen. Möchten Sie diese "
+                "speichern?",
+                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
+                QMessageBox.Save)
+            if answer == QMessageBox.Cancel:
+                event.ignore()
+                return
+            if answer == QMessageBox.Save:
+                if not self.save():
+                    event.ignore()
+                    return
+        event.accept()
 
     def show_info(self):
         QMessageBox.information(
@@ -2008,6 +2039,11 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_TITLE)
     app.setStyle(QStyleFactory.create("Fusion"))
+    translator = QTranslator(app)
+    trans_path = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+    if not translator.load("qtbase_de", trans_path):
+        translator.load("qtbase_de", str(BASE_DIR))
+    app.installTranslator(translator)
     app.setWindowIcon(QIcon(str(BASE_DIR / "icons" / "icon.svg")))
     QGuiApplication.styleHints().setColorScheme(Qt.ColorScheme.Light)
     w = MainWindow()
